@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: "0 */6 * * *"
   workflow_dispatch:
+    inputs:
+      target_count:
+        description: "Final number of links in conf2.json (empty = repo variable TARGET_COUNT, else 200)"
+        required: false
+        default: ""
+      max_per_country:
+        description: "Most links from one country (empty = repo variable MAX_PER_COUNTRY, else 15)"
+        required: false
+        default: ""
   push:
     paths:
       - subs.txt
@@ -26,6 +35,8 @@ jobs:
 
       - name: Test the servers and build conf2.json
         env:
+          TARGET_COUNT: ${{ inputs.target_count || vars.TARGET_COUNT || '200' }}
+          MAX_PER_COUNTRY: ${{ inputs.max_per_country || vars.MAX_PER_COUNTRY || '15' }}
           V2GET_API_URL: ${{ vars.V2GET_API_URL }}
           V2GET_ADMIN_SECRET: ${{ secrets.V2GET_ADMIN_SECRET }}
         run: python3 scripts/build_conf2.py
