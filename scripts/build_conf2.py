@@ -12,7 +12,8 @@ Settings come from environment variables, all optional:
   ATTEMPTS       connections tried per server                (3)
   MIN_OK         how many of them must answer                (2)
   CONCURRENCY    servers tested at the same time             (200)
-  MAX_PER_COUNTRY  most links kept from one country; the countries are mixed in the file (10)
+  MAX_PER_COUNTRY  most links kept from one country; the countries are mixed in the file (15)
+  TLS_CHECK      links with security=tls must also finish a TLS handshake with their SNI (true)
   INCLUDE_UDP    keep hysteria2/hy2/wireguard links, which a TCP test cannot check (false)
   GEO_API_URL    batch address-to-country service            (http://ip-api.com/batch?fields=status,countryCode,query)
   V2GET_API_URL, V2GET_ADMIN_SECRET   the panel; servers most accounts could not connect to are left out (skipped when unset)
@@ -36,6 +37,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import statistics
 import sys
 import time
@@ -53,6 +55,7 @@ MIN_OK = int(os.environ.get("MIN_OK", "2"))
 CONCURRENCY = int(os.environ.get("CONCURRENCY", "200"))
 MAX_PER_COUNTRY = int(os.environ.get("MAX_PER_COUNTRY", "15"))
 TARGET_COUNT = int(os.environ.get("TARGET_COUNT", "200"))
+TLS_CHECK = os.environ.get("TLS_CHECK", "true").lower() in ("1", "true", "yes")
 INCLUDE_UDP = os.environ.get("INCLUDE_UDP", "false").lower() in ("1", "true", "yes")
 GEO_API_URL = os.environ.get("GEO_API_URL", "http://ip-api.com/batch?fields=status,countryCode,query")
 GEO_DB_URL = os.environ.get("GEO_DB_URL", "")
@@ -158,6 +161,36 @@ def endpoint(link):
         return None
 
 
+def tls_name(link):
+    """The SNI a link's TLS handshake uses, or None when the link does not use plain TLS (reality, none, ss)."""
+    scheme = link.split("://", 1)[0].lower()
+    try:
+        if scheme == "vmess":
+            payload = re.split(r"[?#]", link.split("://", 1)[1], maxsplit=1)[0]
+            data = json.loads(b64decode(payload))
+            if str(data.get("tls", "")).lower() != "tls":
+                return None
+            return (str(data.get("sni") or data.get("host") or data["add"]).split(",")[0].strip()) or None
+        if scheme in ("vless", "trojan"):
+            parts = urllib.parse.urlsplit(link)
+            query = dict(urllib.parse.parse_qsl(parts.query))
+            security = query.get("security", "tls" if scheme == "trojan" else "none").lower()
+            if security != "tls":
+                return None
+            return (query.get("sni") or query.get("host") or parts.hostname or "").split(",")[0].strip() or None
+    except Exception:
+        return None
+    return None
+
+
+def target(link):
+    """(host, port, sni) to test for a link, or None when it cannot be read; sni is None when no TLS test applies."""
+    ep = endpoint(link)
+    if ep is None or not ep[0] or not ep[1]:
+        return None
+    return ep[0], ep[1], (tls_name(link) if TLS_CHECK else None)
+
+
 def key_of(link):
     """Two links that differ only in their name are one server (a vmess link keeps its name inside its body)."""
     if link.lower().startswith("vmess://"):
@@ -186,7 +219,26 @@ async def probe(address, port):
     return elapsed
 
 
-async def tcping(host, port, gate):
+async def tls_ok(address, port, sni):
+    """True when a TLS handshake with [sni] completes (the certificate is not checked: only that a TLS server answers)."""
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    try:
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection(address, port, ssl=context, server_hostname=sni), TIMEOUT
+        )
+    except Exception:
+        return False
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except Exception:
+        pass
+    return True
+
+
+async def tcping(host, port, sni, gate):
     """(median milliseconds, the address that was tested) when the server answers, else None."""
     async with gate:
         try:
@@ -201,13 +253,17 @@ async def tcping(host, port, gate):
             if ms is not None:
                 answers.append(ms)
             await asyncio.sleep(0.2)
-        return (statistics.median(answers), address) if len(answers) >= MIN_OK else None
+        if len(answers) < MIN_OK:
+            return None
+        if sni and not await tls_ok(address, port, sni):
+            return None
+        return statistics.median(answers), address
 
 
 async def test_all(endpoints):
     gate = asyncio.Semaphore(CONCURRENCY)
     ordered = list(endpoints)
-    results = await asyncio.gather(*(tcping(h, p, gate) for h, p in ordered))
+    results = await asyncio.gather(*(tcping(h, p, sni, gate) for h, p, sni in ordered))
     return dict(zip(ordered, results))
 
 
@@ -428,7 +484,7 @@ def main():
     for link in previous:
         key = key_of(link)
         scheme = link.split("://", 1)[0].lower()
-        ep = endpoint(link)
+        ep = target(link)
         if key in seen or ep is None or (scheme in UDP_SCHEMES and not INCLUDE_UDP):
             continue
         seen.add(key)
@@ -451,7 +507,7 @@ def main():
             key = key_of(link)
             if key in seen:
                 continue
-            ep = endpoint(link)
+            ep = target(link)
             if ep is None:
                 continue
             seen.add(key)
