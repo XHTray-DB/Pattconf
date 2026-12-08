@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       target_count:
-        description: "Final number of links in conf2.json (empty = repo variable TARGET_COUNT, else 200)"
+        description: "Final number of links in conf2.json (empty = repo variable TARGET_COUNT, else 20000)"
         required: false
         default: ""
       max_per_country:
-        description: "Most links from one country (empty = repo variable MAX_PER_COUNTRY, else 15)"
+        description: "Most links from one country (empty = repo variable MAX_PER_COUNTRY, else 20000)"
         required: false
         default: ""
   push:
