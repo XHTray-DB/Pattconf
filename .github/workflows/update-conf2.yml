@@ -35,8 +35,8 @@ jobs:
 
       - name: Test the servers and build conf2.json
         env:
-          TARGET_COUNT: ${{ inputs.target_count || vars.TARGET_COUNT || '200' }}
-          MAX_PER_COUNTRY: ${{ inputs.max_per_country || vars.MAX_PER_COUNTRY || '15' }}
+          TARGET_COUNT: ${{ inputs.target_count || vars.TARGET_COUNT || '20000' }}
+          MAX_PER_COUNTRY: ${{ inputs.max_per_country || vars.MAX_PER_COUNTRY || '20000' }}
           V2GET_API_URL: ${{ vars.V2GET_API_URL }}
           V2GET_ADMIN_SECRET: ${{ secrets.V2GET_ADMIN_SECRET }}
         run: python3 scripts/build_conf2.py
