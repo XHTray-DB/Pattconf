@@ -1,22 +1,34 @@
 #!/usr/bin/env python3
-"""Real tests of proxy links, through Xray-core: a request and a download through the server of each link.
+"""Real tests of proxy links, through Xray-core, in two stages.
 
 For every link an Xray process is started with the link as its only outbound and a local SOCKS inbound; curl then
-goes through that inbound:
-  1. the real test: a small request (generate_204). It must be answered; its time is the real delay.
-  2. the speed test: a download of SPEED_URL for at most SPEED_TIMEOUT seconds. Its speed must be at least MIN_MBPS.
-     A server that is fast for the first seconds and then slowed down shows its slow part, since the whole window counts.
+goes through that inbound.
+
+Stage 1, alive (many servers at a time): every address of REAL_URLS must answer 204 through the server (a portal that
+answers 200 to everything does not pass). The time is the real delay. The exit country is read from Cloudflare's
+trace through the same tunnel, so a server behind a CDN is put in the country its traffic really leaves from.
+
+Stage 2, speed (few servers at a time, so the test machine's own line is not shared): a 10 MB download for at most
+SPEED_TIMEOUT seconds. The speed is the bytes received over the time after the first byte, the whole window counting,
+so a server that is fast for the first seconds and then slowed down shows its slow part. It must reach MIN_KBPS; a
+failed download is tried once more. The speed stage tests one server per country first, then fills up to the wanted
+number from the rest.
+
 Only the standard library is used; xray and curl must be installed (XRAY_BIN names the xray file).
 
 Settings (environment variables, all optional):
   XRAY_BIN               the xray executable                               (xray)
-  REAL_URL               address of the real test                          (https://www.gstatic.com/generate_204)
-  REAL_TIMEOUT           seconds for the real test                         (8)
-  SPEED_URL              file the speed test downloads                     (speed.cloudflare.com, 5 MB)
-  SPEED_TIMEOUT          seconds the speed test may last                   (8)
-  MIN_MBPS               least speed, megabits a second                    (2)
-  PROXY_CONCURRENCY      servers tested at the same time                   (30)
-  PROXY_BUDGET_SECONDS   after this long no new server is started         (1200)
+  REAL_URLS              comma-separated addresses, all must answer 204    (gstatic and cloudflare generate_204)
+  REAL_TIMEOUT           seconds for one real request                      (8)
+  TRACE_URL              address that tells the exit country               (https://www.cloudflare.com/cdn-cgi/trace)
+  SPEED_URL              file the speed test downloads                     (speed.cloudflare.com, 10 MB)
+  SPEED_TIMEOUT          seconds a speed test may last                     (10)
+  MIN_KBPS               least speed, kilobytes a second                   (100)
+  PROXY_CONCURRENCY      servers tested at the same time, stage 1          (30)
+  SPEED_CONCURRENCY      servers tested at the same time, stage 2          (4)
+  PROXY_BUDGET_SECONDS   after this long no new server enters stage 1      (1200)
+  SPEED_BUDGET_SECONDS   after this long no new server enters stage 2      (600)
+  SPEED_TRIES_PER_COUNTRY  servers tried in one country before giving up   (8)
 """
 import asyncio
 import base64
@@ -28,16 +40,22 @@ import shutil
 import tempfile
 import time
 import urllib.parse
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 XRAY_BIN = os.environ.get("XRAY_BIN") or shutil.which("xray") or "xray"
-REAL_URL = os.environ.get("REAL_URL", "https://www.gstatic.com/generate_204")
+REAL_URLS = [u.strip() for u in os.environ.get(
+    "REAL_URLS", "https://www.gstatic.com/generate_204,https://cp.cloudflare.com/generate_204").split(",") if u.strip()]
 REAL_TIMEOUT = int(os.environ.get("REAL_TIMEOUT", "8"))
-SPEED_URL = os.environ.get("SPEED_URL", "https://speed.cloudflare.com/__down?bytes=5000000")
-SPEED_TIMEOUT = int(os.environ.get("SPEED_TIMEOUT", "8"))
-MIN_MBPS = float(os.environ.get("MIN_MBPS", "2"))
+TRACE_URL = os.environ.get("TRACE_URL", "https://www.cloudflare.com/cdn-cgi/trace")
+SPEED_URL = os.environ.get("SPEED_URL", "https://speed.cloudflare.com/__down?bytes=10000000")
+SPEED_TIMEOUT = int(os.environ.get("SPEED_TIMEOUT", "10"))
+MIN_KBPS = float(os.environ.get("MIN_KBPS", "100"))
 CONCURRENCY = int(os.environ.get("PROXY_CONCURRENCY", "30"))
+SPEED_CONCURRENCY = int(os.environ.get("SPEED_CONCURRENCY", "4"))
 BUDGET = float(os.environ.get("PROXY_BUDGET_SECONDS", "1200"))
+SPEED_BUDGET = float(os.environ.get("SPEED_BUDGET_SECONDS", "600"))
+TRIES_PER_COUNTRY = int(os.environ.get("SPEED_TRIES_PER_COUNTRY", "8"))
 BASE_PORT = 21000
 
 
@@ -206,11 +224,13 @@ async def _port_open(port, seconds):
     return False
 
 
-async def test_link(link, port, workdir):
-    """{'real_ms', 'mbps', 'score'} when the server passes both tests, else None."""
+@asynccontextmanager
+async def _xray(link, port, workdir):
+    """Starts xray for [link]; yields the curl proxy address, or None when xray did not come up."""
     outbound = to_outbound(link)
     if outbound is None:
-        return None
+        yield None
+        return
     config = {
         "log": {"loglevel": "none"},
         "inbounds": [{"listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": {"udp": False, "auth": "noauth"}}],
@@ -223,32 +243,9 @@ async def test_link(link, port, workdir):
     )
     try:
         if not await _port_open(port, 4) or proc.returncode is not None:
-            return None
-        proxy = f"socks5h://127.0.0.1:{port}"
-        code, out = await _run(
-            ["curl", "-sS", "-o", "/dev/null", "-x", proxy, "-m", str(REAL_TIMEOUT), "-w", "%{http_code} %{time_total}", REAL_URL],
-            REAL_TIMEOUT + 3,
-        )
-        fields = out.split()
-        if code != 0 or len(fields) != 2 or fields[0] not in ("200", "204"):
-            return None
-        real_ms = float(fields[1]) * 1000
-        # The speed test: the exit code is ignored (28 = the time ran out, which is how a slow server ends), the bytes count.
-        _, out = await _run(
-            ["curl", "-sS", "-o", "/dev/null", "-x", proxy, "-m", str(SPEED_TIMEOUT), "-w", "%{size_download} %{time_total}", SPEED_URL],
-            SPEED_TIMEOUT + 3,
-        )
-        fields = out.split()
-        if len(fields) != 2:
-            return None
-        size, seconds = float(fields[0]), max(float(fields[1]), 0.001)
-        if size < 50_000:
-            return None
-        mbps = size * 8 / 1e6 / seconds
-        if mbps < MIN_MBPS:
-            return None
-        # The same score the app uses: the delay plus the time a 1.5 MB page takes at this speed. Lower is better.
-        return {"real_ms": real_ms, "mbps": mbps, "score": real_ms + min(12_000.0, 12_000.0 / mbps)}
+            yield None
+        else:
+            yield f"socks5h://127.0.0.1:{port}"
     finally:
         try:
             proc.kill()
@@ -261,9 +258,57 @@ async def test_link(link, port, workdir):
             pass
 
 
-async def run_all(links):
-    """Tests the links in the given order; a dict link -> result (a dict) or False (failed). A link that was not
-    reached before the time budget ended is not in the dict."""
+async def test_alive(link, port, workdir):
+    """{'real_ms', 'country'} when every REAL_URLS address answers 204 through the server, else None. 'country' is
+    the exit country from the trace (None when the trace could not be read)."""
+    async with _xray(link, port, workdir) as proxy:
+        if proxy is None:
+            return None
+        times = []
+        for url in REAL_URLS:
+            code, out = await _run(
+                ["curl", "-sS", "-o", "/dev/null", "-x", proxy, "-m", str(REAL_TIMEOUT), "-w", "%{http_code} %{time_total}", url],
+                REAL_TIMEOUT + 3,
+            )
+            fields = out.split()
+            if code != 0 or len(fields) != 2 or fields[0] != "204":
+                return None
+            times.append(float(fields[1]) * 1000)
+        country = None
+        code, out = await _run(["curl", "-sS", "-x", proxy, "-m", "6", TRACE_URL], 9)
+        match = re.search(r"^loc=([A-Z]{2})\s*$", out, re.M) if code == 0 else None
+        if match:
+            country = match.group(1)
+        return {"real_ms": sum(times) / len(times), "country": country}
+
+
+async def test_speed(link, port, workdir):
+    """{'kbps'} when the download reaches MIN_KBPS (the better of two tries), else None."""
+    async with _xray(link, port, workdir) as proxy:
+        if proxy is None:
+            return None
+        best = 0.0
+        for _ in range(2):
+            # The exit code is ignored (28 = the time ran out, which is how a slow server ends); the bytes count.
+            _, out = await _run(
+                ["curl", "-sS", "-o", "/dev/null", "-x", proxy, "-m", str(SPEED_TIMEOUT),
+                 "-w", "%{size_download} %{time_total} %{time_starttransfer}", SPEED_URL],
+                SPEED_TIMEOUT + 3,
+            )
+            fields = out.split()
+            if len(fields) == 3:
+                size, total, first = float(fields[0]), float(fields[1]), float(fields[2])
+                if size >= 20_000:
+                    seconds = max(total - first, 0.2)
+                    best = max(best, size / 1000.0 / seconds)
+            if best >= MIN_KBPS:
+                return {"kbps": best}
+        return None
+
+
+async def run_alive(links):
+    """Stage 1 for the links in the given order; a dict link -> result (a dict) or False (failed). A link that was
+    not reached before the time budget ended is not in the dict."""
     results = {}
     deadline = time.monotonic() + BUDGET
     ports = asyncio.Queue()
@@ -278,16 +323,64 @@ async def run_all(links):
         try:
             if time.monotonic() > deadline:
                 return
-            result = await test_link(link, port, workdir)
+            result = await test_alive(link, port, workdir)
             results[link] = result if result is not None else False
         finally:
             ports.put_nowait(port)
             done += 1
             if done % 100 == 0:
-                print(f"  proxy tests: {done}/{len(links)}, {sum(1 for v in results.values() if v)} passed", flush=True)
+                print(f"  alive tests: {done}/{len(links)}, {sum(1 for v in results.values() if v)} passed", flush=True)
 
     try:
         await asyncio.gather(*(one(link) for link in links))
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
     return results
+
+
+async def run_speed(by_country, rest, target):
+    """Stage 2. [by_country]: {country: [links]} best first, one server of each is verified first; then, when fewer
+    than [target] links are verified, [rest] (links, best first) is tested until [target] is reached or the budget
+    ends. A dict link -> {'kbps'} of the links that passed."""
+    verified = {}
+    tested = set()
+    deadline = time.monotonic() + SPEED_BUDGET
+    ports = asyncio.Queue()
+    for index in range(SPEED_CONCURRENCY):
+        ports.put_nowait(BASE_PORT + 1000 + index)
+    workdir = tempfile.mkdtemp(prefix="speedtest-")
+
+    async def check(link):
+        port = await ports.get()
+        try:
+            if time.monotonic() > deadline:
+                return None
+            tested.add(link)
+            return await test_speed(link, port, workdir)
+        finally:
+            ports.put_nowait(port)
+
+    async def country_worker(links):
+        for link in links[:TRIES_PER_COUNTRY]:
+            result = await check(link)
+            if result:
+                verified[link] = result
+                return
+
+    async def fill(queue):
+        for link in queue:
+            if len(verified) >= target or time.monotonic() > deadline:
+                return
+            result = await check(link)
+            if result:
+                verified[link] = result
+
+    try:
+        await asyncio.gather(*(country_worker(links) for links in by_country.values()))
+        print(f"  speed tests, one per country: {len(verified)} passed of {len(by_country)} countries", flush=True)
+        if len(verified) < target:
+            queue = iter([link for link in rest if link not in tested])
+            await asyncio.gather(*(fill(queue) for _ in range(SPEED_CONCURRENCY)))
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    return verified

@@ -63,8 +63,8 @@ TIMEOUT = float(os.environ.get("TIMEOUT", "4"))
 ATTEMPTS = int(os.environ.get("ATTEMPTS", "3"))
 MIN_OK = int(os.environ.get("MIN_OK", "2"))
 CONCURRENCY = int(os.environ.get("CONCURRENCY", "20000"))
-MAX_PER_COUNTRY = int(os.environ.get("MAX_PER_COUNTRY", "20000"))
-TARGET_COUNT = int(os.environ.get("TARGET_COUNT", "20000"))
+MAX_PER_COUNTRY = int(os.environ.get("MAX_PER_COUNTRY", "1"))
+TARGET_COUNT = int(os.environ.get("TARGET_COUNT", "50"))
 TLS_CHECK = os.environ.get("TLS_CHECK", "true").lower() in ("1", "true", "yes")
 PROXY_TEST = os.environ.get("PROXY_TEST", "true").lower() in ("1", "true", "yes")
 INCLUDE_UDP = os.environ.get("INCLUDE_UDP", "false").lower() in ("1", "true", "yes")
@@ -102,8 +102,9 @@ UZ:ازبکستان VA:واتیکان VC:سنت_وینسنت VE:ونزوئلا V
 WF:والیس_و_فوتونا WS:ساموآ XK:کوزوو YE:یمن YT:مایوت ZA:آفریقای_جنوبی ZM:زامبیا ZW:زیمبابوه""".split()
 )
 
-TCP_SCHEMES = ("vless", "vmess", "trojan", "ss")
-UDP_SCHEMES = ("hysteria2", "hy2", "wireguard")
+# Only these three are accepted; every other kind of link is dropped, from the subscriptions and from the last file.
+TCP_SCHEMES = ("vless", "vmess", "trojan")
+UDP_SCHEMES = ()
 LINK = re.compile(
     r"(?<![A-Za-z0-9+.-])(?:" + "|".join(TCP_SCHEMES + UDP_SCHEMES) + r")://[^\s\"'<>]+",
     re.IGNORECASE,
@@ -464,34 +465,47 @@ def select_and_mix(keepers, fresh, target):
 
 
 def proxy_filter(kept_old, new_alive):
-    """Runs the real and speed tests; returns the two lists with the servers that failed removed. The score of a
-    tested server (delay plus the time of a 1.5 MB download) replaces its TCP time, so the best sort first."""
+    """Runs the two stages of proxy_test. Returns (kept_old, new_alive, exit_countries): the two lists keep only the
+    servers that were alive AND fast enough, each with its score (delay plus the time of a 1.5 MB download; lower is
+    better) in place of its TCP time; exit_countries maps a link to the country its traffic leaves from."""
     if not PROXY_TEST:
-        return kept_old, new_alive
+        return kept_old, new_alive, {}
     if not proxy_test.available():
         log("! xray or curl not found: the real and speed tests are skipped")
-        return kept_old, new_alive
+        return kept_old, new_alive, {}
     ordered = [link for link, _, _ in kept_old] + [link for link, _, _ in sorted(new_alive, key=lambda item: item[2])]
-    log(f"real and speed tests through xray: {len(ordered)} servers, {proxy_test.CONCURRENCY} at a time, "
-        f"{proxy_test.BUDGET:.0f}s at most")
+    log(f"stage 1, alive: {len(ordered)} servers, {proxy_test.CONCURRENCY} at a time, {proxy_test.BUDGET:.0f}s at most")
     started = time.time()
-    results = asyncio.run(proxy_test.run_all(ordered))
-    passed = sum(1 for v in results.values() if v)
-    log(f"tested {len(results)} in {time.time() - started:.0f}s: {passed} passed, {len(results) - passed} failed, "
-        f"{len(ordered) - len(results)} not reached")
+    alive = asyncio.run(proxy_test.run_alive(ordered))
+    live = [link for link in ordered if alive.get(link)]
+    log(f"stage 1 in {time.time() - started:.0f}s: {len(alive)} tested, {len(live)} alive, "
+        f"{len(ordered) - len(alive)} not reached")
 
-    def apply(items, keep_untested):
+    # Last run's servers first (the file stays steady), then the lowest delay.
+    kept_links = {link for link, _, _ in kept_old}
+    live.sort(key=lambda link: (link not in kept_links, alive[link]["real_ms"]))
+    by_country = {}
+    for link in live:
+        country = alive[link]["country"]
+        if country:
+            by_country.setdefault(country, []).append(link)
+    log(f"stage 2, speed (at least {proxy_test.MIN_KBPS:.0f} KB/s): {len(by_country)} countries, "
+        f"{proxy_test.SPEED_CONCURRENCY} at a time, {proxy_test.SPEED_BUDGET:.0f}s at most")
+    started = time.time()
+    verified = asyncio.run(proxy_test.run_speed(by_country, live, TARGET_COUNT))
+    log(f"stage 2 in {time.time() - started:.0f}s: {len(verified)} passed")
+
+    def apply(items):
         out = []
-        for link, address, ms in items:
-            result = results.get(link)
-            if result is None:
-                if keep_untested:
-                    out.append((link, address, ms))
-            elif result:
-                out.append((link, address, result["score"]))
+        for link, address, _ in items:
+            result = verified.get(link)
+            if result:
+                mbps = result["kbps"] * 8 / 1000.0
+                out.append((link, address, alive[link]["real_ms"] + min(12_000.0, 12_000.0 / mbps)))
         return out
 
-    return apply(kept_old, True), apply(new_alive, False)
+    exit_countries = {link: alive[link]["country"] for link in verified if alive[link]["country"]}
+    return apply(kept_old), apply(new_alive), exit_countries
 
 
 def read_subs():
@@ -528,7 +542,7 @@ def main():
         key = key_of(link)
         scheme = link.split("://", 1)[0].lower()
         ep = target(link)
-        if key in seen or ep is None or (scheme in UDP_SCHEMES and not INCLUDE_UDP):
+        if scheme not in TCP_SCHEMES or key in seen or ep is None:
             continue
         seen.add(key)
         prev_items.append((link, ep))
@@ -545,7 +559,7 @@ def main():
         fresh = []
         for link in links:
             scheme = link.split("://", 1)[0].lower()
-            if scheme in UDP_SCHEMES and not INCLUDE_UDP:
+            if scheme not in TCP_SCHEMES:
                 continue
             key = key_of(link)
             if key in seen:
@@ -589,7 +603,7 @@ def main():
 
     if not kept_old and not new_alive:
         sys.exit("no server answered; conf2.json is left as it was")
-    kept_old, new_alive = proxy_filter(kept_old, new_alive)
+    kept_old, new_alive, exit_countries = proxy_filter(kept_old, new_alive)
     if not kept_old and not new_alive:
         sys.exit("no server passed the real and speed tests; conf2.json is left as it was")
 
@@ -604,7 +618,7 @@ def main():
         nonlocal skipped
         out = []
         for link, address, ms in alive:
-            country = countries.get(address)
+            country = exit_countries.get(link) or countries.get(address)
             renamed = rename(link, title_of(country))
             if bad and server_key(renamed) in bad:
                 skipped += 1

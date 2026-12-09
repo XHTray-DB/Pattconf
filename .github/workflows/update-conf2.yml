@@ -2,15 +2,15 @@ name: Update conf2.json
 
 on:
   schedule:
-    - cron: "0 */2 * * *"
+    - cron: "0 * * * *"
   workflow_dispatch:
     inputs:
       target_count:
-        description: "Final number of links in conf2.json (empty = repo variable TARGET_COUNT, else 20000)"
+        description: "Final number of links in conf2.json (empty = repo variable TARGET_COUNT, else 50)"
         required: false
         default: ""
       max_per_country:
-        description: "Most links from one country (empty = repo variable MAX_PER_COUNTRY, else 20000)"
+        description: "Most links from one country (empty = repo variable MAX_PER_COUNTRY, else 1)"
         required: false
         default: ""
   push:
@@ -45,11 +45,13 @@ jobs:
 
       - name: Test the servers and build conf2.json
         env:
-          PROXY_BUDGET_SECONDS: ${{ vars.PROXY_BUDGET_SECONDS || '1500' }}
           PROXY_CONCURRENCY: ${{ vars.PROXY_CONCURRENCY || '30' }}
-          MIN_MBPS: ${{ vars.MIN_MBPS || '2' }}
-          TARGET_COUNT: ${{ inputs.target_count || vars.TARGET_COUNT || '20000' }}
-          MAX_PER_COUNTRY: ${{ inputs.max_per_country || vars.MAX_PER_COUNTRY || '20000' }}
+          PROXY_BUDGET_SECONDS: ${{ vars.PROXY_BUDGET_SECONDS || '1200' }}
+          SPEED_BUDGET_SECONDS: ${{ vars.SPEED_BUDGET_SECONDS || '600' }}
+          SPEED_CONCURRENCY: ${{ vars.SPEED_CONCURRENCY || '4' }}
+          MIN_KBPS: ${{ vars.MIN_KBPS || '100' }}
+          TARGET_COUNT: ${{ inputs.target_count || vars.TARGET_COUNT || '50' }}
+          MAX_PER_COUNTRY: ${{ inputs.max_per_country || vars.MAX_PER_COUNTRY || '1' }}
           V2GET_API_URL: ${{ vars.V2GET_API_URL }}
           V2GET_ADMIN_SECRET: ${{ secrets.V2GET_ADMIN_SECRET }}
         run: python3 scripts/build_conf2.py
