@@ -19,6 +19,11 @@ Settings come from environment variables, all optional:
   V2GET_API_URL, V2GET_ADMIN_SECRET   the panel; servers most accounts could not connect to are left out (skipped when unset)
   GEO_DB_URL     fallback table of address ranges, .csv or .csv.gz (db-ip.com's free country file of this month)
 
+Then, when xray and curl are installed (PROXY_TEST=true), every server that answered is tested through xray: a real
+request and a speed test (see proxy_test.py). Only the servers that pass both are kept, the best score first in each
+country, so the app has little left to test. Servers not reached before PROXY_BUDGET_SECONDS ended stay if they passed
+the last run and are left out if they are new.
+
 Every run starts from the servers of the previous conf2.json: they are tested again, the ones that still answer are
 kept, the dead ones are dropped, and new servers from the subscriptions take their place until TARGET_COUNT is reached.
 
@@ -31,6 +36,7 @@ import base64
 import binascii
 import bisect
 import gzip
+import html
 import hashlib
 import ipaddress
 import json
@@ -44,6 +50,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import proxy_test  # noqa: E402  (real and speed tests through xray)
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -56,6 +65,7 @@ CONCURRENCY = int(os.environ.get("CONCURRENCY", "20000"))
 MAX_PER_COUNTRY = int(os.environ.get("MAX_PER_COUNTRY", "20000"))
 TARGET_COUNT = int(os.environ.get("TARGET_COUNT", "20000"))
 TLS_CHECK = os.environ.get("TLS_CHECK", "true").lower() in ("1", "true", "yes")
+PROXY_TEST = os.environ.get("PROXY_TEST", "true").lower() in ("1", "true", "yes")
 INCLUDE_UDP = os.environ.get("INCLUDE_UDP", "false").lower() in ("1", "true", "yes")
 GEO_API_URL = os.environ.get("GEO_API_URL", "http://ip-api.com/batch?fields=status,countryCode,query")
 GEO_DB_URL = os.environ.get("GEO_DB_URL", "")
@@ -132,7 +142,8 @@ def extract_links(content):
             return []
     links = []
     for match in LINK.finditer(text):
-        link = match.group(0).rstrip(".;)")
+        # Some subscriptions are HTML-escaped ("&amp;"): left so, the app reads the query wrongly and loses security, type...
+        link = html.unescape(match.group(0)).rstrip(".;)")
         # The app cuts a link at a comma, a quote or a space; percent-encode them so nothing is lost.
         if not link.lower().startswith("vmess://"):
             link = link.replace(",", "%2C")
@@ -451,6 +462,37 @@ def select_and_mix(keepers, fresh, target):
     return mixed
 
 
+def proxy_filter(kept_old, new_alive):
+    """Runs the real and speed tests; returns the two lists with the servers that failed removed. The score of a
+    tested server (delay plus the time of a 1.5 MB download) replaces its TCP time, so the best sort first."""
+    if not PROXY_TEST:
+        return kept_old, new_alive
+    if not proxy_test.available():
+        log("! xray or curl not found: the real and speed tests are skipped")
+        return kept_old, new_alive
+    ordered = [link for link, _, _ in kept_old] + [link for link, _, _ in sorted(new_alive, key=lambda item: item[2])]
+    log(f"real and speed tests through xray: {len(ordered)} servers, {proxy_test.CONCURRENCY} at a time, "
+        f"{proxy_test.BUDGET:.0f}s at most")
+    started = time.time()
+    results = asyncio.run(proxy_test.run_all(ordered))
+    passed = sum(1 for v in results.values() if v)
+    log(f"tested {len(results)} in {time.time() - started:.0f}s: {passed} passed, {len(results) - passed} failed, "
+        f"{len(ordered) - len(results)} not reached")
+
+    def apply(items, keep_untested):
+        out = []
+        for link, address, ms in items:
+            result = results.get(link)
+            if result is None:
+                if keep_untested:
+                    out.append((link, address, ms))
+            elif result:
+                out.append((link, address, result["score"]))
+        return out
+
+    return apply(kept_old, True), apply(new_alive, False)
+
+
 def read_subs():
     if not SUBS_FILE.exists():
         sys.exit(f"{SUBS_FILE} not found")
@@ -467,7 +509,7 @@ def load_previous():
     if not OUTPUT.exists():
         return []
     try:
-        return json.loads(OUTPUT.read_text(encoding="utf-8")).get("configs", [])
+        return [html.unescape(link) for link in json.loads(OUTPUT.read_text(encoding="utf-8")).get("configs", [])]
     except Exception:
         return []
 
@@ -546,6 +588,9 @@ def main():
 
     if not kept_old and not new_alive:
         sys.exit("no server answered; conf2.json is left as it was")
+    kept_old, new_alive = proxy_filter(kept_old, new_alive)
+    if not kept_old and not new_alive:
+        sys.exit("no server passed the real and speed tests; conf2.json is left as it was")
 
     addresses = {address for _, address, _ in kept_old + new_alive if address}
     countries = country_codes(sorted(addresses))

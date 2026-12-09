@@ -17,6 +17,7 @@ on:
     paths:
       - subs.txt
       - scripts/build_conf2.py
+      - scripts/proxy_test.py
       - .github/workflows/update-conf2.yml
 
 permissions:
@@ -29,12 +30,24 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Xray-core
+        run: |
+          curl -sSL -o xray.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip
+          mkdir -p "$HOME/xray-bin"
+          unzip -q -o xray.zip xray -d "$HOME/xray-bin"
+          chmod +x "$HOME/xray-bin/xray"
+          echo "XRAY_BIN=$HOME/xray-bin/xray" >> "$GITHUB_ENV"
+          "$HOME/xray-bin/xray" version | head -1
+
       - name: Test the servers and build conf2.json
         env:
+          PROXY_BUDGET_SECONDS: ${{ vars.PROXY_BUDGET_SECONDS || '1500' }}
+          PROXY_CONCURRENCY: ${{ vars.PROXY_CONCURRENCY || '30' }}
+          MIN_MBPS: ${{ vars.MIN_MBPS || '2' }}
           TARGET_COUNT: ${{ inputs.target_count || vars.TARGET_COUNT || '20000' }}
           MAX_PER_COUNTRY: ${{ inputs.max_per_country || vars.MAX_PER_COUNTRY || '20000' }}
           V2GET_API_URL: ${{ vars.V2GET_API_URL }}
