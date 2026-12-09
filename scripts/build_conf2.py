@@ -51,10 +51,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import proxy_test  # noqa: E402  (real and speed tests through xray)
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import proxy_test  # noqa: E402  (real and speed tests through xray)
 
 SUBS_FILE = Path(os.environ.get("SUBS_FILE", "subs.txt"))
 OUTPUT = Path(os.environ.get("OUTPUT", "conf2.json"))
