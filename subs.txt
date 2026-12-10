@@ -1,5 +1,7 @@
-https://raw.githubusercontent.com/MohammadBahemmat/V2ray-Collector/refs/heads/main/all_servers.txt
-https://github.com/Au1rxx/free-vpn-subscriptions/raw/main/output/v2ray-base64.txt
+https://freesocks.org/api/v1/sub/7e68ccd49c9e2e65aa452d05e8bd77d8
+
+# https://raw.githubusercontent.com/MohammadBahemmat/V2ray-Collector/refs/heads/main/all_servers.txt
+# https://github.com/Au1rxx/free-vpn-subscriptions/raw/main/output/v2ray-base64.txt
 
 # One subscription link per line. Lines that start with # are ignored.
 # After you add a line here and commit, conf2.json is rebuilt by itself within a minute or two.
