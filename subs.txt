@@ -1,13 +1,11 @@
-# https://freesocks.org/api/v1/sub/7e68ccd49c9e2e65aa452d05e8bd77d8
+https://freesocks.org/api/v1/sub/7e68ccd49c9e2e65aa452d05e8bd77d8
 
-# https://raw.githubusercontent.com/MohammadBahemmat/V2ray-Collector/refs/heads/main/all_servers.txt
-# https://github.com/Au1rxx/free-vpn-subscriptions/raw/main/output/v2ray-base64.txt
-
+https://raw.githubusercontent.com/MohammadBahemmat/V2ray-Collector/refs/heads/main/all_servers.txt
+https://github.com/Au1rxx/free-vpn-subscriptions/raw/main/output/v2ray-base64.txt
 # One subscription link per line. Lines that start with # are ignored.
 # After you add a line here and commit, conf2.json is rebuilt by itself within a minute or two.
-# https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs_base64.txt
+https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs_base64.txt
 # Second subscription: replace the line below with its link, remove the #, commit.
 # https://example.com/your-second-sub
-# https://api.forcerun-panel.workers.dev/74e48e16-b345-4c93-a516-3c69f8e1047d
-
+https://api.forcerun-panel.workers.dev/74e48e16-b345-4c93-a516-3c69f8e1047d
 https://api.forcerun-panel.workers.dev/486d0787-bcf9-4d12-8b84-30d3f3d6d9f0

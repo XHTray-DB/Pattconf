@@ -426,42 +426,21 @@ def bad_keys():
         return set()
 
 
-def select_and_mix(keepers, fresh, target):
-    """Up to [target] candidates, (link, address, country, ms): the kept ones first, then the new ones, the fastest
-    first, with at most MAX_PER_COUNTRY of a country; when that leaves the list short, the cap is lifted for the
-    rest. The result is mixed: one of each country in turn, the countries with the most servers first."""
-    groups = {}
-    taken = set()
-    total = 0
-
-    def add(item, capped):
-        nonlocal total
-        link, _, country, _ = item
-        if total >= target or link in taken:
-            return
-        group = groups.setdefault(country or "", [])
-        if capped and len(group) >= MAX_PER_COUNTRY:
-            return
-        group.append(item)
-        taken.add(link)
-        total += 1
-
-    ordered_keepers = sorted(keepers, key=lambda item: item[3])
-    ordered_fresh = sorted(fresh, key=lambda item: item[3])
-    for item in ordered_keepers + ordered_fresh:
-        add(item, capped=True)
-    if total < target:
-        log(f"only {total} of {target} within {MAX_PER_COUNTRY} per country; lifting the cap for the rest")
-        for item in ordered_keepers + ordered_fresh:
-            add(item, capped=False)
-    order = sorted(groups, key=lambda code: (-len(groups[code]), code))
-    log("per country: " + ", ".join(f"{code or '??'}={len(groups[code])}" for code in order))
-    mixed = []
-    for turn in range(max((len(g) for g in groups.values()), default=0)):
-        for code in order:
-            if turn < len(groups[code]):
-                mixed.append(groups[code][turn])
-    return mixed
+def select_top(keepers, fresh, target):
+    """At most [target] candidates, (link, address, country, score): the fastest of all, whatever their country.
+    Fewer than [target] is fine: nothing is added that did not pass the tests."""
+    items = sorted(keepers + fresh, key=lambda item: item[3])
+    seen, out = set(), []
+    for item in items:
+        if item[0] in seen:
+            continue
+        seen.add(item[0])
+        out.append(item)
+        if len(out) >= target:
+            break
+    if out:
+        log(f"fastest {len(out)}: {-out[0][3]:.0f} KB/s down to {-out[-1][3]:.0f} KB/s")
+    return out
 
 
 def proxy_filter(kept_old, new_alive):
@@ -481,18 +460,11 @@ def proxy_filter(kept_old, new_alive):
     log(f"stage 1 in {time.time() - started:.0f}s: {len(alive)} tested, {len(live)} alive, "
         f"{len(ordered) - len(alive)} not reached")
 
-    # Last run's servers first (the file stays steady), then the lowest delay.
-    kept_links = {link for link, _, _ in kept_old}
-    live.sort(key=lambda link: (link not in kept_links, alive[link]["real_ms"]))
-    by_country = {}
-    for link in live:
-        country = alive[link]["country"]
-        if country:
-            by_country.setdefault(country, []).append(link)
-    log(f"stage 2, speed (at least {proxy_test.MIN_KBPS:.0f} KB/s): {len(by_country)} countries, "
-        f"{proxy_test.SPEED_CONCURRENCY} at a time, {proxy_test.SPEED_BUDGET:.0f}s at most")
+    live.sort(key=lambda link: alive[link]["real_ms"])
+    log(f"stage 2, speed (median of {proxy_test.SPEED_RUNS} runs, at least {proxy_test.MIN_KBPS:.0f} KB/s): "
+        f"{len(live)} servers, {proxy_test.SPEED_CONCURRENCY} at a time, {proxy_test.SPEED_BUDGET:.0f}s at most")
     started = time.time()
-    verified = asyncio.run(proxy_test.run_speed(by_country, live, TARGET_COUNT))
+    verified = asyncio.run(proxy_test.run_speed(live))
     log(f"stage 2 in {time.time() - started:.0f}s: {len(verified)} passed")
 
     def apply(items):
@@ -500,8 +472,8 @@ def proxy_filter(kept_old, new_alive):
         for link, address, _ in items:
             result = verified.get(link)
             if result:
-                mbps = result["kbps"] * 8 / 1000.0
-                out.append((link, address, alive[link]["real_ms"] + min(12_000.0, 12_000.0 / mbps)))
+                # Lower is better: the fastest server gets the lowest score.
+                out.append((link, address, -result["kbps"]))
         return out
 
     exit_countries = {link: alive[link]["country"] for link in verified if alive[link]["country"]}
@@ -631,7 +603,7 @@ def main():
     if skipped:
         log(f"{skipped} servers left out: most accounts could not connect to them")
 
-    chosen = select_and_mix(keepers, fresh, TARGET_COUNT)
+    chosen = select_top(keepers, fresh, TARGET_COUNT)
     kept = [link for link, _, _, _ in chosen]
     if not kept:
         sys.exit("every server was left out; conf2.json is left as it was")

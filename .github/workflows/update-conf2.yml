@@ -2,7 +2,7 @@ name: Update conf2.json
 
 on:
   schedule:
-    - cron: "0 * * * *"
+    - cron: "0 */4 * * *"
   workflow_dispatch:
     inputs:
       target_count:
@@ -30,7 +30,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@v4
 
@@ -46,10 +46,10 @@ jobs:
       - name: Test the servers and build conf2.json
         env:
           PROXY_CONCURRENCY: ${{ vars.PROXY_CONCURRENCY || '30' }}
-          PROXY_BUDGET_SECONDS: ${{ vars.PROXY_BUDGET_SECONDS || '1200' }}
-          SPEED_BUDGET_SECONDS: ${{ vars.SPEED_BUDGET_SECONDS || '600' }}
-          SPEED_CONCURRENCY: ${{ vars.SPEED_CONCURRENCY || '4' }}
-          MIN_KBPS: ${{ vars.MIN_KBPS || '100' }}
+          PROXY_BUDGET_SECONDS: ${{ vars.PROXY_BUDGET_SECONDS || '2400' }}
+          SPEED_BUDGET_SECONDS: ${{ vars.SPEED_BUDGET_SECONDS || '5400' }}
+          SPEED_CONCURRENCY: ${{ vars.SPEED_CONCURRENCY || '3' }}
+          MIN_KBPS: ${{ vars.MIN_KBPS || '1500' }}
           TARGET_COUNT: ${{ inputs.target_count || vars.TARGET_COUNT || '50' }}
           MAX_PER_COUNTRY: ${{ inputs.max_per_country || vars.MAX_PER_COUNTRY || '1' }}
           V2GET_API_URL: ${{ vars.V2GET_API_URL }}
