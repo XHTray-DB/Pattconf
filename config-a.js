@@ -1,4 +1,4 @@
 // config-a.js: one Aether command per line, each with Psiphon on and its exit country (--psiphon-region).
 module.exports = [
-    "aether --bind 127.0.0.1:10819 --tor-only"
+    "aether --bind 127.0.0.1:10819 --protocol masque --scan balanced --ip v4 --masque-sni grok.com --h2 --tls-ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES256-SHA:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA:AES256-SHA --tls13-ciphers TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384 --tls-groups X25519MLKEM768:X25519:P-256:P-384:P-521 --tls-key-shares X25519MLKEM768:X25519:P-256 --tls-sigalgs ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512:rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha512:ecdsa_sha1:rsa_pkcs1_sha1 --tls-cert-compression zlib:brotli:zstd --disable-grease --enable-ech-grease --disable-session-ticket --disable-extension-permutation --peer 162.159.199.156:443 --quick-reconnect"
 ];
