@@ -59,6 +59,9 @@ import proxy_test  # noqa: E402  (real and speed tests through xray)
 
 SUBS_FILE = Path(os.environ.get("SUBS_FILE", "subs.txt"))
 OUTPUT = Path(os.environ.get("OUTPUT", "conf2.json"))
+BEST_OUTPUT = Path(os.environ.get("BEST_OUTPUT", "conf-best.json"))
+BEST_KBPS = float(os.environ.get("BEST_KBPS", "8000"))
+BEST_COUNT = int(os.environ.get("BEST_COUNT", "15"))
 TIMEOUT = float(os.environ.get("TIMEOUT", "4"))
 ATTEMPTS = int(os.environ.get("ATTEMPTS", "3"))
 MIN_OK = int(os.environ.get("MIN_OK", "2"))
@@ -604,6 +607,12 @@ def main():
         log(f"{skipped} servers left out: most accounts could not connect to them")
 
     chosen = select_top(keepers, fresh, TARGET_COUNT)
+    # Stage 3, the last word: the chosen servers are tested once more from scratch; one that fails now is dropped.
+    if PROXY_TEST and proxy_test.available() and chosen:
+        again = asyncio.run(proxy_test.run_alive([link for link, _, _, _ in chosen]))
+        before = len(chosen)
+        chosen = [item for item in chosen if again.get(item[0])]
+        log(f"stage 3, recheck: {len(chosen)} of {before} still pass")
     kept = [link for link, _, _, _ in chosen]
     if not kept:
         sys.exit("every server was left out; conf2.json is left as it was")
@@ -622,6 +631,17 @@ def main():
     # ensure_ascii off, so names in any language stay readable to the app (it undoes no \\u escapes)
     OUTPUT.write_text(json.dumps(document, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     log(f"wrote {len(kept)} configs to {OUTPUT}")
+
+    # The best, apart: the servers whose measured speed reaches BEST_KBPS, fastest first (the score is minus the speed).
+    best = [link for link, _, _, score in chosen if score <= -BEST_KBPS][:BEST_COUNT]
+    best_document = {
+        "updated": document["updated"],
+        "count": len(best),
+        "min_kbps": BEST_KBPS,
+        "configs": best,
+    }
+    BEST_OUTPUT.write_text(json.dumps(best_document, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    log(f"wrote {len(best)} best configs (at least {BEST_KBPS:.0f} KB/s) to {BEST_OUTPUT}")
 
 
 if __name__ == "__main__":

@@ -44,8 +44,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 XRAY_BIN = os.environ.get("XRAY_BIN") or shutil.which("xray") or "xray"
+# Each address is "url" (must answer 204) or "url|code". They are the places the app really needs through the server:
+# Google and Cloudflare, YouTube, the ad network, and the file host the app downloads its configs from.
 REAL_URLS = [u.strip() for u in os.environ.get(
-    "REAL_URLS", "https://www.gstatic.com/generate_204,https://cp.cloudflare.com/generate_204").split(",") if u.strip()]
+    "REAL_URLS",
+    "https://www.gstatic.com/generate_204,https://cp.cloudflare.com/generate_204,"
+    "https://www.youtube.com/generate_204,"
+    "https://acceptable.a-ads.com/2465211/?size=Adaptive|200,"
+    "https://raw.githubusercontent.com/XHTray-DB/Pattconf/main/conf2.json|200").split(",") if u.strip()]
 REAL_TIMEOUT = int(os.environ.get("REAL_TIMEOUT", "8"))
 TRACE_URL = os.environ.get("TRACE_URL", "https://www.cloudflare.com/cdn-cgi/trace")
 SPEED_URL = os.environ.get("SPEED_URL", "https://speed.cloudflare.com/__down?bytes=10000000")
@@ -55,9 +61,10 @@ CONCURRENCY = int(os.environ.get("PROXY_CONCURRENCY", "30"))
 SPEED_CONCURRENCY = int(os.environ.get("SPEED_CONCURRENCY", "3"))
 BUDGET = float(os.environ.get("PROXY_BUDGET_SECONDS", "2400"))
 SPEED_BUDGET = float(os.environ.get("SPEED_BUDGET_SECONDS", "5400"))
-REAL_ROUNDS = int(os.environ.get("REAL_ROUNDS", "2"))
-REAL_MAX_MS = float(os.environ.get("REAL_MAX_MS", "2500"))
-SPEED_RUNS = int(os.environ.get("SPEED_RUNS", "3"))
+REAL_ROUNDS = int(os.environ.get("REAL_ROUNDS", "3"))
+REAL_MAX_MS = float(os.environ.get("REAL_MAX_MS", "1500"))
+REAL_WORST_MS = float(os.environ.get("REAL_WORST_MS", "4000"))
+SPEED_RUNS = int(os.environ.get("SPEED_RUNS", "4"))
 TRIES_PER_COUNTRY = int(os.environ.get("SPEED_TRIES_PER_COUNTRY", "8"))
 BASE_PORT = 21000
 
@@ -268,13 +275,16 @@ async def test_alive(link, port, workdir):
         if proxy is None:
             return None
         times = []
-        for url in REAL_URLS * REAL_ROUNDS:
+        # Every address, every round, must answer with its code: one miss and the server is out.
+        for entry in REAL_URLS * REAL_ROUNDS:
+            url, _, want = entry.partition("|")
             code, out = await _run(
-                ["curl", "-sS", "-o", "/dev/null", "-x", proxy, "-m", str(REAL_TIMEOUT), "-w", "%{http_code} %{time_total}", url],
+                ["curl", "-sS", "-A", "Mozilla/5.0", "-o", "/dev/null", "-x", proxy, "-m", str(REAL_TIMEOUT),
+                 "-w", "%{http_code} %{time_total}", url],
                 REAL_TIMEOUT + 3,
             )
             fields = out.split()
-            if code != 0 or len(fields) != 2 or fields[0] != "204":
+            if code != 0 or len(fields) != 2 or fields[0] != (want or "204"):
                 return None
             times.append(float(fields[1]) * 1000)
         country = None
@@ -282,7 +292,11 @@ async def test_alive(link, port, workdir):
         match = re.search(r"^loc=([A-Z]{2})\s*$", out, re.M) if code == 0 else None
         if match:
             country = match.group(1)
-        if sum(times) / len(times) > REAL_MAX_MS:
+        # Strict: the average, and the worst single request, must both be quick; and the exit country must be readable
+        # (a server that hides its exit from Cloudflare's trace is not trusted) and must not be Iran.
+        if sum(times) / len(times) > REAL_MAX_MS or max(times) > REAL_WORST_MS:
+            return None
+        if country is None or country == "IR":
             return None
         return {"real_ms": sum(times) / len(times), "country": country}
 

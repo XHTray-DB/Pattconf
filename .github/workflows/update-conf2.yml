@@ -2,7 +2,8 @@ name: Update conf2.json
 
 on:
   schedule:
-    - cron: "0 */4 * * *"
+    # Not on the hour: the top of the hour is when GitHub drops or delays scheduled runs.
+    - cron: "17 */4 * * *"
   workflow_dispatch:
     inputs:
       target_count:
@@ -30,7 +31,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 200
+    timeout-minutes: 340
     steps:
       - uses: actions/checkout@v4
 
@@ -50,21 +51,25 @@ jobs:
           SPEED_BUDGET_SECONDS: ${{ vars.SPEED_BUDGET_SECONDS || '5400' }}
           SPEED_CONCURRENCY: ${{ vars.SPEED_CONCURRENCY || '3' }}
           MIN_KBPS: ${{ vars.MIN_KBPS || '1500' }}
+          BEST_KBPS: ${{ vars.BEST_KBPS || '8000' }}
+          BEST_COUNT: ${{ vars.BEST_COUNT || '15' }}
           TARGET_COUNT: ${{ inputs.target_count || vars.TARGET_COUNT || '50' }}
           MAX_PER_COUNTRY: ${{ inputs.max_per_country || vars.MAX_PER_COUNTRY || '1' }}
           V2GET_API_URL: ${{ vars.V2GET_API_URL }}
           V2GET_ADMIN_SECRET: ${{ secrets.V2GET_ADMIN_SECRET }}
         run: python3 scripts/build_conf2.py
 
-      - name: Commit conf2.json when it changed
+      # The heartbeat: a file that changes every run keeps the repository "active", so GitHub does not switch the
+      # schedule off after 60 days; it is written even when the build failed.
+      - name: Commit the files when they changed
+        if: always()
         run: |
+          date -u +%Y-%m-%dT%H:%M:%SZ > last-run.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add conf2.json
-          if git diff --cached --quiet; then
-            echo "conf2.json unchanged"
-          else
-            git commit -m "Update conf2.json"
-            git pull --rebase
-            git push
-          fi
+          git add last-run.txt
+          [ -f conf2.json ] && git add conf2.json
+          [ -f conf-best.json ] && git add conf-best.json
+          git commit -m "Update conf2.json" || exit 0
+          git pull --rebase
+          git push
